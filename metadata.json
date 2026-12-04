@@ -1,0 +1,6 @@
+{
+  "name": "CraftMargin — Free Etsy Seller Toolkit",
+  "description": "Free calculators and AI listing generators for Etsy sellers. Calculate exact Etsy fees, price products for target profit margins, and draft SEO titles, 13 tags, descriptions, and customer replies.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

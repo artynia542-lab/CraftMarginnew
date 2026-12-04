@@ -1,0 +1,8 @@
+# Google AdSense ads.txt
+# ---------------------------------------------------------------------------
+# IMPORTANT: Keep this commented until your AdSense account is created and
+# you have your real 16-digit Publisher ID.
+#
+# When ready, add ONE uncommented line below using your real Publisher ID
+# (using "pub-" without the "ca-" prefix):
+# google.com, pub-XXXXXXXXXXXXXXXX, DIRECT, f08c47fec0942fa0

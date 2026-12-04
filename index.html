@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CraftMargin — Free Etsy Seller Toolkit &amp; Fee Calculators</title>
+    <meta
+      name="description"
+      content="Free Etsy fee, pricing, and multi-item profit calculators plus AI title, 13-tag, description, and customer reply generators built for independent sellers."
+    />
+    <meta property="og:title" content="CraftMargin — Free Etsy Seller Toolkit &amp; Fee Calculators" />
+    <meta
+      property="og:description"
+      content="Free Etsy fee, pricing, and multi-item profit calculators plus AI title, 13-tag, description, and customer reply generators built for independent sellers."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="CraftMargin" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="CraftMargin — Free Etsy Seller Toolkit &amp; Fee Calculators" />
+    <meta
+      name="twitter:description"
+      content="Free Etsy fee, pricing, and multi-item profit calculators plus AI title, 13-tag, description, and customer reply generators built for independent sellers."
+    />
+
+    <!-- Typography: Bricolage Grotesque (Display), DM Sans (Body), JetBrains Mono (Tabular Metrics) -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700&family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+
+    <!-- Prevent theme flash on initial load -->
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem('craftmargin_theme');
+          var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          if (stored === 'dark' || (!stored && prefersDark)) {
+            document.documentElement.classList.add('dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
+
+    <!-- Google Consent Mode v2 default state (denied until user accepts in ConsentBanner) -->
+    <script>
+      window.dataLayer = window.dataLayer || [];
+      function gtag() {
+        dataLayer.push(arguments);
+      }
+      gtag('consent', 'default', {
+        ad_storage: 'denied',
+        ad_user_data: 'denied',
+        ad_personalization: 'denied',
+        analytics_storage: 'denied',
+        wait_for_update: 500,
+      });
+    </script>
+
+    <!--
+      GOOGLE ADSENSE OFFICIAL SCRIPT PLACEHOLDER
+      Keep commented until you receive AdSense approval and insert your real Publisher ID.
+      Our ConsentProvider (src/context/ConsentContext.tsx) reads src/config/adsenseConfig.ts
+      and injects this official script automatically ONLY when enabled, approved, and consented:
+      <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-XXXXXXXXXXXXXXXX" crossorigin="anonymous"></script>
+    -->
+  </head>
+  <body class="bg-[#FAF9F6] text-slate-900 antialiased dark:bg-[#0B1120] dark:text-slate-100">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
