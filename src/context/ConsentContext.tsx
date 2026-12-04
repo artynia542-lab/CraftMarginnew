@@ -57,7 +57,9 @@ function injectAdSenseIfActiveAndConsented(prefs: ConsentPreferences) {
   if (typeof document === 'undefined') return;
   if (!prefs.advertising || !isAdSenseActive()) return;
 
-  const existing = document.querySelector('script[data-craftmargin-adsense="true"]');
+  const existing = document.querySelector(
+    'script[data-craftmargin-adsense="true"], script[src*="pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"]'
+  );
   if (existing) return;
 
   const script = document.createElement('script');
