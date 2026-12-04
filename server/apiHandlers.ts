@@ -1,9 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { AiProviderError, generateAiJson, isAiConfigured } from '../lib/ai';
-import { containsAbuseOrProfanity, sanitizeField, validateToolInputs } from './moderation';
-import { buildPromptForTool, type AiToolId } from './prompts';
-import { AI_DAILY_LIMIT, checkContactQuota, consumeAiQuota, peekAiQuota } from './rateLimiter';
-import { SITE_ROUTES } from './sitemapData';
+import { AiProviderError, generateAiJson, getActiveModel, isAiConfigured } from '../lib/ai.js';
+import { containsAbuseOrProfanity, sanitizeField, validateToolInputs } from './moderation.js';
+import { buildPromptForTool, type AiToolId } from './prompts.js';
+import { AI_DAILY_LIMIT, checkContactQuota, consumeAiQuota, peekAiQuota } from './rateLimiter.js';
+import { SITE_ROUTES } from './sitemapData.js';
 
 export interface ApiRequest extends IncomingMessage {
   body?: unknown;
@@ -52,10 +52,21 @@ async function readJsonBody(req: ApiRequest): Promise<Record<string, unknown>> {
     }
   }
 
+  if (req.readableEnded) {
+    return {};
+  }
+
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let total = 0;
     let settled = false;
+
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve({});
+      }
+    }, 3000);
 
     req.on('data', (chunk: Buffer | string) => {
       const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
@@ -71,6 +82,7 @@ async function readJsonBody(req: ApiRequest): Promise<Record<string, unknown>> {
     });
 
     req.on('end', () => {
+      clearTimeout(timer);
       if (settled) return;
       settled = true;
       const raw = Buffer.concat(chunks).toString('utf8').trim();
@@ -91,6 +103,7 @@ async function readJsonBody(req: ApiRequest): Promise<Record<string, unknown>> {
     });
 
     req.on('error', () => {
+      clearTimeout(timer);
       if (!settled) {
         settled = true;
         resolve({});
@@ -318,6 +331,14 @@ export function normalizeAiResult(
 }
 
 export function handleAiQuota(req: ApiRequest, res: ApiResponse): void {
+  if (req.method === 'OPTIONS') {
+    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Visitor-Id');
+    res.statusCode = 204;
+    res.end();
+    return;
+  }
+
   if (req.method && req.method !== 'GET') {
     sendJson(res, 405, { error: 'Method not allowed.' });
     return;
@@ -328,10 +349,20 @@ export function handleAiQuota(req: ApiRequest, res: ApiResponse): void {
   sendJson(res, 200, {
     ...quota,
     aiConfigured: isAiConfigured(),
+    provider: 'gemini',
+    model: getActiveModel(),
   });
 }
 
 export async function handleAiGenerate(req: ApiRequest, res: ApiResponse): Promise<void> {
+  if (req.method === 'OPTIONS') {
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Visitor-Id');
+    res.statusCode = 204;
+    res.end();
+    return;
+  }
+
   if (req.method && req.method !== 'POST') {
     sendJson(res, 405, { error: 'Method not allowed.' });
     return;
@@ -407,6 +438,14 @@ export async function handleAiGenerate(req: ApiRequest, res: ApiResponse): Promi
 }
 
 export async function handleContact(req: ApiRequest, res: ApiResponse): Promise<void> {
+  if (req.method === 'OPTIONS') {
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.statusCode = 204;
+    res.end();
+    return;
+  }
+
   if (req.method && req.method !== 'POST') {
     sendJson(res, 405, { error: 'Method not allowed.' });
     return;

@@ -8,6 +8,8 @@ export interface AiQuota {
   limit: number;
   resetAt: string;
   aiConfigured?: boolean;
+  provider?: string;
+  model?: string;
 }
 
 function getVisitorToken(): string {
@@ -23,6 +25,27 @@ function getVisitorToken(): string {
   } catch {
     return 'visitor';
   }
+}
+
+function safeParseJson<T>(rawText: string): T | null {
+  try {
+    return JSON.parse(rawText) as T;
+  } catch {
+    return null;
+  }
+}
+
+function formatNonJsonHttpError(status: number, endpoint: string): string {
+  if (status === 404) {
+    return `AI API endpoint (${endpoint}) returned 404 Not Found. Verify Vercel serverless deployment and routing.`;
+  }
+  if (status === 504) {
+    return 'The AI request timed out (504). Please try again in a moment.';
+  }
+  if (status >= 500) {
+    return `Server error (HTTP ${status}) on ${endpoint}. Check Vercel Function logs and GEMINI_API_KEY configuration.`;
+  }
+  return `Unexpected server response (HTTP ${status}) from ${endpoint}. Please try again.`;
 }
 
 export function useAiGenerator<TResult>(toolId: string) {
@@ -44,13 +67,17 @@ export function useAiGenerator<TResult>(toolId: string) {
       const res = await fetch('/api/ai/quota', {
         headers: { 'X-Visitor-Id': getVisitorToken() },
       });
-      if (res.ok) {
-        const json = (await res.json()) as AiQuota;
+      const rawText = await res.text();
+      const json = safeParseJson<AiQuota>(rawText);
+
+      if (res.ok && json) {
         setQuota(json);
         setRateLimited(!json.allowed);
+      } else if (!res.ok) {
+        console.warn('Quota endpoint error:', res.status);
       }
     } catch {
-      // Non-fatal quota check
+      // Non-fatal quota check on initial mount
     }
   }, []);
 
@@ -72,13 +99,19 @@ export function useAiGenerator<TResult>(toolId: string) {
           body: JSON.stringify({ tool: toolId, inputs }),
         });
 
-        const payload = (await res.json()) as {
+        const rawText = await res.text();
+        const payload = safeParseJson<{
           ok?: boolean;
           data?: TResult;
           quota?: AiQuota;
           error?: string;
           code?: string;
-        };
+        }>(rawText);
+
+        if (!payload) {
+          setError(formatNonJsonHttpError(res.status, '/api/ai/generate'));
+          return;
+        }
 
         if (payload.quota) {
           setQuota((prev) => ({ ...prev, ...payload.quota }));
@@ -88,14 +121,22 @@ export function useAiGenerator<TResult>(toolId: string) {
           if (payload.code === 'DAILY_LIMIT_REACHED') {
             setRateLimited(true);
           }
-          setError(payload.error || 'Could not generate suggestions right now.');
+          if (payload.code === 'AI_NOT_CONFIGURED') {
+            setQuota((prev) => ({ ...prev, aiConfigured: false }));
+          }
+          setError(
+            payload.error ||
+              `AI request failed (HTTP ${res.status}). Please try again in a minute.`
+          );
           return;
         }
 
         setRateLimited(false);
         setData(payload.data ?? null);
       } catch {
-        setError('Network error while connecting to the AI service. Please try again.');
+        setError(
+          'Unable to reach /api/ai/generate. Please check your internet connection and try again.'
+        );
       } finally {
         setLoading(false);
       }

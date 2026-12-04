@@ -9,10 +9,15 @@ import { GoogleGenAI } from '@google/genai';
  * Provider: Google Gemini API (@google/genai) — Free-Tier First
  * Env variables:
  *   - GEMINI_API_KEY (from Google AI Studio: https://aistudio.google.com/)
- *   - GEMINI_MODEL (defaults to 'gemini-4-hydrogen', configurable via env)
+ *   - GEMINI_MODEL (optional override; defaults to free-tier 'gemini-2.5-flash')
  */
 
-export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+const FREE_TIER_FALLBACK_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-4-hydrogen',
+] as const;
 
 export class AiProviderError extends Error {
   status: number;
@@ -48,6 +53,25 @@ export function getActiveModel(): string {
   return configured || DEFAULT_GEMINI_MODEL;
 }
 
+let cachedWorkingModel: string | null = null;
+
+function getModelCandidates(): string[] {
+  const ordered: string[] = [];
+  const configured = process.env.GEMINI_MODEL?.trim();
+  if (configured) ordered.push(configured);
+  if (cachedWorkingModel && !ordered.includes(cachedWorkingModel)) {
+    ordered.unshift(cachedWorkingModel);
+  }
+  for (const m of FREE_TIER_FALLBACK_MODELS) {
+    if (!ordered.includes(m)) ordered.push(m);
+  }
+  return ordered;
+}
+
+function scrubSecrets(text: string): string {
+  return text.replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_API_KEY]');
+}
+
 function isUpstreamRateLimitOrBusy(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const record = err as Record<string, unknown>;
@@ -64,6 +88,34 @@ function isUpstreamRateLimitOrBusy(err: unknown): boolean {
     message.includes('quota') ||
     message.includes('unavailable') ||
     message.includes('overloaded')
+  );
+}
+
+function isModelNotFound(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const record = err as Record<string, unknown>;
+  const status = Number(record.status ?? 0);
+  const message = String(record.message ?? '').toLowerCase();
+  return (
+    status === 404 ||
+    message.includes('not_found') ||
+    message.includes('is not found for api version') ||
+    message.includes('not supported for generatecontent')
+  );
+}
+
+function isAuthOrKeyError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const record = err as Record<string, unknown>;
+  const status = Number(record.status ?? 0);
+  const message = String(record.message ?? '').toLowerCase();
+  return (
+    status === 401 ||
+    status === 403 ||
+    message.includes('permission_denied') ||
+    message.includes('api_key_invalid') ||
+    message.includes('api key not valid') ||
+    message.includes('unauthenticated')
   );
 }
 
@@ -106,26 +158,31 @@ export async function generateAiJson(
   const apiKey = getApiKey();
   if (!apiKey) {
     throw new AiProviderError(
-      'Gemini API configuration is missing. Create a free API key in Google AI Studio (https://aistudio.google.com/) and add GEMINI_API_KEY in Settings > Secrets or your .env file.',
+      'Gemini API configuration is missing. Create a free API key in Google AI Studio (https://aistudio.google.com/) and add GEMINI_API_KEY in Vercel Environment Variables (or your .env file).',
       503,
       'AI_NOT_CONFIGURED'
     );
   }
 
-  const ai = new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
+  const isHostedSandbox =
+    Boolean(process.env.APP_URL) &&
+    process.env.APP_URL !== 'MY_APP_URL' &&
+    process.env.VERCEL !== '1';
 
-  let activeModel = getActiveModel();
-  const maxAttempts = 3;
+  const ai = new GoogleGenAI(
+    isHostedSandbox
+      ? { apiKey, httpOptions: { headers: { 'User-Agent': 'aistudio-build' } } }
+      : { apiKey }
+  );
+
+  const candidates = getModelCandidates();
+  let candidateIdx = 0;
   let lastError: unknown;
+  let rateLimitRetries = 0;
+  const maxRateLimitRetries = 2;
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+  while (candidateIdx < candidates.length) {
+    const activeModel = candidates[candidateIdx];
     try {
       const response = await ai.models.generateContent({
         model: activeModel,
@@ -138,13 +195,16 @@ export async function generateAiJson(
 
       const rawText = response.text ?? '';
       if (!rawText.trim()) {
+        const finishReason = response.candidates?.[0]?.finishReason;
+        console.warn('Gemini empty response:', { model: activeModel, finishReason });
         throw new AiProviderError(
-          'Gemini returned an empty response. Please try again.',
+          'Gemini returned an empty response. Please try adjusting your product wording and try again.',
           502,
           'AI_EMPTY_RESPONSE'
         );
       }
 
+      cachedWorkingModel = activeModel;
       return extractJsonObject(rawText);
     } catch (err) {
       lastError = err;
@@ -153,26 +213,39 @@ export async function generateAiJson(
       }
 
       const rec = (err && typeof err === 'object' ? err : {}) as Record<string, unknown>;
-      const errStatus = Number(rec.status ?? 0);
-      const errMsg = err instanceof Error ? err.message : String(err);
+      const status = Number(rec.status ?? 0);
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const safeMsg = scrubSecrets(rawMsg);
 
-      // If an older free-tier GEMINI_MODEL alias (e.g., gemini-2.5-flash) returns 404,
-      // switch to the active free-tier Gemini model rather than failing.
-      if (
-        (errStatus === 404 || errMsg.toLowerCase().includes('not_found')) &&
-        activeModel !== DEFAULT_GEMINI_MODEL
-      ) {
-        console.warn(
-          `Model "${activeModel}" unavailable (404); using active free-tier model "${DEFAULT_GEMINI_MODEL}".`
+      console.error('Gemini request error:', {
+        model: activeModel,
+        status: status || 'unknown',
+        message: safeMsg,
+      });
+
+      if (isAuthOrKeyError(err)) {
+        throw new AiProviderError(
+          'Unable to authenticate with Google Gemini. Verify your GEMINI_API_KEY in Vercel Environment Variables and check for key restrictions.',
+          403,
+          'AI_AUTH_ERROR'
         );
-        activeModel = DEFAULT_GEMINI_MODEL;
+      }
+
+      if (isModelNotFound(err) && candidateIdx + 1 < candidates.length) {
+        const nextModel = candidates[candidateIdx + 1];
+        console.warn(
+          `Free-tier Gemini model "${activeModel}" unavailable (404); trying "${nextModel}".`
+        );
+        candidateIdx++;
         continue;
       }
 
-      if (isUpstreamRateLimitOrBusy(err) && attempt < maxAttempts) {
-        await sleep(900 * attempt);
+      if (isUpstreamRateLimitOrBusy(err) && rateLimitRetries < maxRateLimitRetries) {
+        rateLimitRetries++;
+        await sleep(900 * rateLimitRetries);
         continue;
       }
+
       break;
     }
   }
@@ -187,31 +260,18 @@ export async function generateAiJson(
 
   const record = (lastError && typeof lastError === 'object' ? lastError : {}) as Record<string, unknown>;
   const status = Number(record.status ?? 0);
-  const msg = lastError instanceof Error ? lastError.message : String(lastError);
-  console.error('Gemini provider error:', { status, model: activeModel, msg });
+  const activeModel = candidates[Math.min(candidateIdx, candidates.length - 1)];
 
-  if (
-    status === 403 ||
-    msg.toLowerCase().includes('permission_denied') ||
-    msg.toLowerCase().includes('api_key_invalid')
-  ) {
+  if (isModelNotFound(lastError)) {
     throw new AiProviderError(
-      'Unable to authenticate with Gemini. Please verify your GEMINI_API_KEY in Settings > Secrets.',
-      403,
-      'AI_AUTH_ERROR'
-    );
-  }
-
-  if (status === 404 || msg.toLowerCase().includes('not_found')) {
-    throw new AiProviderError(
-      `Configured Gemini model "${activeModel}" was not found. Check GEMINI_MODEL in your environment.`,
+      `Configured Gemini model "${activeModel}" was not found for this API key. Set GEMINI_MODEL to gemini-2.5-flash in your environment variables.`,
       404,
       'AI_MODEL_NOT_FOUND'
     );
   }
 
   throw new AiProviderError(
-    `Unable to reach Google Gemini right now (${status || 'network'}). Please try again in a minute.`,
+    `Unable to reach Google Gemini right now (${status || 'upstream error'}). Please try again in a minute.`,
     502,
     'AI_UPSTREAM_ERROR'
   );

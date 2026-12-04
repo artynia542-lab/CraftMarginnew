@@ -2,7 +2,7 @@
  * Input Validation & Abuse / Profanity Moderation
  */
 
-import type { AiToolId } from './prompts';
+import type { AiToolId } from './prompts.js';
 
 const BLOCKED_TERMS = [
   'fuck',
