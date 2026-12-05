@@ -16,7 +16,7 @@ export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
 const FREE_TIER_FALLBACK_MODELS = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
-  'gemini-4-hydrogen',
+  'gemini-2.0-flash',
 ] as const;
 
 export class AiProviderError extends Error {
@@ -31,17 +31,53 @@ export class AiProviderError extends Error {
   }
 }
 
+const PLACEHOLDER_KEYS = new Set([
+  'MY_GEMINI_API_KEY',
+  'your_api_key_here',
+  'YOUR_GEMINI_API_KEY',
+]);
+
+function cleanKey(raw: string | undefined): string {
+  // Strip whitespace and accidental wrapping quotes pasted into Vercel.
+  const key = (raw ?? '').trim().replace(/^["']|["']$/g, '').trim();
+  return !key || PLACEHOLDER_KEYS.has(key) ? '' : key;
+}
+
+/** Primary key first, then optional backup key (GEMINI_API_KEY_BACKUP). */
+function getApiKeys(): string[] {
+  const keys = [
+    cleanKey(process.env.GEMINI_API_KEY),
+    cleanKey(process.env.GEMINI_API_KEY_BACKUP),
+  ].filter(Boolean);
+  return Array.from(new Set(keys));
+}
+
 function getApiKey(): string {
-  const key = process.env.GEMINI_API_KEY?.trim() || '';
-  if (
-    !key ||
-    key === 'MY_GEMINI_API_KEY' ||
-    key === 'your_api_key_here' ||
-    key === 'YOUR_GEMINI_API_KEY'
-  ) {
-    return '';
+  return getApiKeys()[0] ?? '';
+}
+
+/** Turns Google's raw 401/403 text into an actionable fix. */
+function describeAuthFailure(rawMessage: string): string {
+  const m = rawMessage.toLowerCase();
+  if (m.includes('referer') || m.includes('referrer')) {
+    return 'Your Gemini API key has a "Websites (HTTP referrer)" restriction. Server calls from Vercel send no referrer, so Google rejects them. In Google Cloud Console > APIs & Services > Credentials, open the key and set Application restrictions to "None".';
   }
-  return key;
+  if (m.includes('ip address') || m.includes('ip_address')) {
+    return 'Your Gemini API key is restricted to specific IP addresses, but Vercel uses changing IPs. In Google Cloud Console > Credentials, set Application restrictions to "None".';
+  }
+  if (m.includes('service_disabled') || m.includes('has not been used') || m.includes('is disabled')) {
+    return 'The Generative Language API is not enabled for this key\'s Google Cloud project. Enable "Generative Language API" in Google Cloud Console > APIs & Services > Library.';
+  }
+  if (m.includes('api_key_service_blocked') || m.includes('are blocked')) {
+    return 'Your key\'s API restrictions block Gemini. In Google Cloud Console > Credentials, set API restrictions to "Don\'t restrict key" or add "Generative Language API".';
+  }
+  if (m.includes('leaked') || m.includes('reported as')) {
+    return 'Google disabled this API key because it was exposed publicly. Create a brand-new key in Google AI Studio and update GEMINI_API_KEY in Vercel.';
+  }
+  if (m.includes('api key not valid') || m.includes('api_key_invalid')) {
+    return 'Google says the API key is invalid. Re-copy it from Google AI Studio into GEMINI_API_KEY in Vercel (no spaces or quotes) and redeploy.';
+  }
+  return 'Unable to authenticate with Google Gemini. Create a fresh key in Google AI Studio with Application restrictions = None, set it as GEMINI_API_KEY in Vercel, and redeploy.';
 }
 
 export function isAiConfigured(): boolean {
@@ -87,7 +123,10 @@ function isUpstreamRateLimitOrBusy(err: unknown): boolean {
     message.includes('too many requests') ||
     message.includes('quota') ||
     message.includes('unavailable') ||
-    message.includes('overloaded')
+    message.includes('overloaded') ||
+    message.includes('timeout') ||
+    message.includes('timed out') ||
+    message.includes('deadline')
   );
 }
 
@@ -155,8 +194,8 @@ export interface GenerateJsonParams {
 export async function generateAiJson(
   params: GenerateJsonParams
 ): Promise<Record<string, unknown>> {
-  const apiKey = getApiKey();
-  if (!apiKey) {
+  const apiKeys = getApiKeys();
+  if (apiKeys.length === 0) {
     throw new AiProviderError(
       'Gemini API configuration is missing. Create a free API key in Google AI Studio (https://aistudio.google.com/) and add GEMINI_API_KEY in Vercel Environment Variables (or your .env file).',
       503,
@@ -169,11 +208,14 @@ export async function generateAiJson(
     process.env.APP_URL !== 'MY_APP_URL' &&
     process.env.VERCEL !== '1';
 
-  const ai = new GoogleGenAI(
-    isHostedSandbox
-      ? { apiKey, httpOptions: { headers: { 'User-Agent': 'aistudio-build' } } }
-      : { apiKey }
-  );
+  const makeClient = (apiKey: string) =>
+    new GoogleGenAI(
+      isHostedSandbox
+        ? { apiKey, httpOptions: { headers: { 'User-Agent': 'aistudio-build' } } }
+        : { apiKey }
+    );
+  let keyIdx = 0;
+  let ai = makeClient(apiKeys[keyIdx]);
 
   const candidates = getModelCandidates();
   let candidateIdx = 0;
@@ -190,6 +232,15 @@ export async function generateAiJson(
         config: {
           systemInstruction: params.system,
           responseMimeType: 'application/json',
+          // Allow room for the JSON answer (never truncate mid-JSON).
+          maxOutputTokens: Math.max((params.maxTokens ?? 1000) * 3, 2048),
+          // Gemini 2.5 "thinking" makes responses slow enough to hit Vercel's
+          // timeout (504). Turn it off for these short copywriting tasks.
+          ...(activeModel.includes('2.5')
+            ? { thinkingConfig: { thinkingBudget: 0 } }
+            : {}),
+          // Fail fast so fallback models/retries can run before Vercel kills us.
+          httpOptions: { timeout: 22000 },
         },
       });
 
@@ -224,11 +275,14 @@ export async function generateAiJson(
       });
 
       if (isAuthOrKeyError(err)) {
-        throw new AiProviderError(
-          'Unable to authenticate with Google Gemini. Verify your GEMINI_API_KEY in Vercel Environment Variables and check for key restrictions.',
-          403,
-          'AI_AUTH_ERROR'
-        );
+        // Try the backup key (if configured) before giving up.
+        if (keyIdx + 1 < apiKeys.length) {
+          keyIdx++;
+          ai = makeClient(apiKeys[keyIdx]);
+          console.warn('Primary Gemini key rejected; retrying with backup key.');
+          continue;
+        }
+        throw new AiProviderError(describeAuthFailure(safeMsg), 403, 'AI_AUTH_ERROR');
       }
 
       if (isModelNotFound(err) && candidateIdx + 1 < candidates.length) {
