@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { AiProviderError, generateAiJson, getActiveModel, isAiConfigured } from '../lib/ai.js';
+import { AiProviderError, generateAiJson, getActiveModel, getActiveProvider, isAiConfigured } from '../lib/ai.js';
 import { containsAbuseOrProfanity, sanitizeField, validateToolInputs } from './moderation.js';
 import { buildPromptForTool, type AiToolId } from './prompts.js';
 import { AI_DAILY_LIMIT, checkContactQuota, consumeAiQuota, peekAiQuota } from './rateLimiter.js';
@@ -349,7 +349,7 @@ export function handleAiQuota(req: ApiRequest, res: ApiResponse): void {
   sendJson(res, 200, {
     ...quota,
     aiConfigured: isAiConfigured(),
-    provider: 'gemini',
+    provider: getActiveProvider(),
     model: getActiveModel(),
   });
 }
