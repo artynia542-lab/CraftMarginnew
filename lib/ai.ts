@@ -105,11 +105,25 @@ async function generateWithOpenRouter(params: GenerateJsonParams): Promise<Recor
 
   if (!answer.trim()) {
     const finishReason = payload?.choices?.[0]?.finish_reason || 'unknown';
-    const detail = typeof message?.refusal === 'string' ? message.refusal : '';
+    const detail =
+      (typeof payload?.error?.message === 'string' && payload.error.message) ||
+      (typeof payload?.message === 'string' && payload.message) ||
+      (typeof message?.refusal === 'string' && message.refusal) ||
+      '';
+    const selectedModel = typeof payload?.model === 'string' ? payload.model : 'not reported';
+    const requestId = typeof payload?.id === 'string' ? payload.id : 'not reported';
+    console.error('OpenRouter returned no message content', {
+      status: response.status,
+      model: selectedModel,
+      finishReason,
+      requestId,
+      error: payload?.error || null,
+      responseKeys: Object.keys(payload || {}),
+    });
     throw new AiProviderError(
       detail
-        ? `OpenRouter could not generate the requested response: ${detail}`
-        : `OpenRouter returned no text (finish reason: ${finishReason}). Try another model or retry later.`,
+        ? `OpenRouter error: ${detail} (model: ${selectedModel})`
+        : `OpenRouter returned no text. Model: ${selectedModel}; finish reason: ${finishReason}; request: ${requestId}. Check Vercel Function Logs for provider details.`,
       502,
       'OPENROUTER_EMPTY_RESPONSE'
     );
