@@ -76,7 +76,6 @@ async function generateWithOpenRouter(params: GenerateJsonParams): Promise<Recor
           { role: 'system', content: params.system + '\n\nReturn only a valid JSON object, without markdown fences.' },
           { role: 'user', content: params.user },
         ],
-        response_format: { type: 'json_object' },
         ...(params.maxTokens ? { max_tokens: params.maxTokens } : {}),
       }),
       signal: AbortSignal.timeout(25000),
@@ -96,9 +95,24 @@ async function generateWithOpenRouter(params: GenerateJsonParams): Promise<Recor
     throw new AiProviderError('OpenRouter could not complete this request. Please try again shortly.', 502, 'OPENROUTER_UPSTREAM_ERROR');
   }
 
-  const answer = payload?.choices?.[0]?.message?.content;
-  if (typeof answer !== 'string' || !answer.trim()) {
-    throw new AiProviderError('OpenRouter returned an empty response.', 502, 'OPENROUTER_EMPTY_RESPONSE');
+  const message = payload?.choices?.[0]?.message;
+  const rawContent = message?.content;
+  const answer = typeof rawContent === 'string'
+    ? rawContent
+    : Array.isArray(rawContent)
+      ? rawContent.map((part: any) => typeof part?.text === 'string' ? part.text : '').join('\n')
+      : '';
+
+  if (!answer.trim()) {
+    const finishReason = payload?.choices?.[0]?.finish_reason || 'unknown';
+    const detail = typeof message?.refusal === 'string' ? message.refusal : '';
+    throw new AiProviderError(
+      detail
+        ? `OpenRouter could not generate the requested response: ${detail}`
+        : `OpenRouter returned no text (finish reason: ${finishReason}). Try another model or retry later.`,
+      502,
+      'OPENROUTER_EMPTY_RESPONSE'
+    );
   }
   return parseJson(answer);
 }
