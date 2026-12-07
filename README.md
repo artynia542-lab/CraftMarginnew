@@ -49,3 +49,8 @@ Independent pricing calculators, multi-SKU CSV margin planners, and Google Gemin
 - **Contact & Legal (`src/config/siteConfig.ts`)**: Replace the `@example.com` placeholder emails once you configure real support/privacy mailboxes.
 - **Etsy Fee Rates (`src/config/etsyFeesConfig.ts`)**: Single editable schedule with `RATES_LAST_UPDATED`.
 - **Content Readiness**: Replace or remove the Home testimonials placeholder and expand the 5 article outlines in `src/data/blogOutlines.ts` before applying for AdSense.
+
+
+## AI provider configuration
+
+CraftMargin supports Google Gemini as the primary AI provider and OpenRouter as an automatic backup. Add `GEMINI_API_KEY` and `OPENROUTER_API_KEY` as server-side Vercel environment variables (never use a `VITE_` prefix). Gemini is attempted first; OpenRouter is used if Gemini is unavailable or returns an authentication, availability, model, or rate-limit error. If only `OPENROUTER_API_KEY` is configured, OpenRouter is used directly. The default OpenRouter model is `openrouter/free`; optionally override it with `OPENROUTER_MODEL`. Free model availability and provider limits may change.
